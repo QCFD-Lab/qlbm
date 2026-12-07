@@ -49,6 +49,8 @@ Homepage = "https://qcfd-lab.github.io/qlbm/"
 
 
 [project.optional-dependencies]
+datadriven = ["scikit-learn>=1.5,<2", "scipy>=1.13,<2", "torch>=2.6,<3"]
+stl = ["trimesh", "rtree"]
 dev = [
     "mypy==1.16.1",
     "pytest",
@@ -111,6 +113,9 @@ module = [
     "qiskit.result",
     "qiskit.synthesis",
     "qiskit.transpiler.preset_passmanagers",
+    "qiskit.transpiler",
+    "sklearn.*",
+    "scipy.*",
     "qiskit_aer",
     "qiskit_aer.backends.aerbackend",
     "qiskit_aer.backends.aer_simulator",

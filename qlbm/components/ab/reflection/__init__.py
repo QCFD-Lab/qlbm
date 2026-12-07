@@ -5,6 +5,7 @@ from .agnosotic_reflection import (
     ABZoneAgnosticReflectionOracle,
 )
 from .common import ABBounceBackReflectionPermutation, ABSpecularReflectionPermutation
+from .learned_oracle import ABLearnedGeometryOracle
 from .standard_reflection import (
     ABBounceBackReflectionOperator,
     ABReflectionOperator,
@@ -12,6 +13,7 @@ from .standard_reflection import (
 )
 
 __all__ = [
+    "ABLearnedGeometryOracle",
     "ABZoneAgnosticReflectionOperator",
     "ABZoneAgnosticReflectionOracle",
     "ABBounceBackReflectionPermutation",

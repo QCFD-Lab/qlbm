@@ -62,6 +62,10 @@ class ABQLBM(LBMAlgorithm):
         self.lattice: ABLattice = lattice
 
         self.use_agnostic_bcs = use_agnostic_bcs
+        if lattice.boundary_oracles and not use_agnostic_bcs:
+            raise CircuitException(
+                "Learned boundary oracles require use_agnostic_bcs=True."
+            )
 
         self.logger.info(f"Creating circuit {str(self)}...")
         circuit_creation_start_time = perf_counter_ns()

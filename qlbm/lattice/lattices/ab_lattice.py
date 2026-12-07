@@ -1,6 +1,8 @@
 """Implementation of the Amplitude-Based (AB) encoding lattice for generic DdQq discretizations."""
 
+from collections.abc import Mapping
 from logging import getLogger
+from types import MappingProxyType
 from typing import Dict, List, Tuple, cast
 
 from numpy import ceil, log2
@@ -8,6 +10,7 @@ from qiskit import QuantumCircuit, QuantumRegister
 from typing_extensions import override
 
 from qlbm.components.ab.encodings import ABEncodingType
+from qlbm.lattice.geometry.oracle import GeometryOracle
 from qlbm.lattice.geometry.shapes.base import Shape
 from qlbm.lattice.geometry.shapes.ymonomial import YMonomial
 from qlbm.lattice.spacetime.properties_base import (
@@ -135,6 +138,9 @@ class ABLattice(AmplitudeLattice):
     If at least one :class:`.YMonomial` is present, this is :math:`\lceil \log_2 N_{g_x}\rceil`,
     otherwise it is ``0``."""
 
+    boundary_oracles: Mapping[str, GeometryOracle] = MappingProxyType({})
+    """Optional compiled solid predicates, fixed for the lifetime of the lattice."""
+
     registers: Tuple[QuantumRegister, ...]
     """The registers of the lattice."""
 
@@ -142,6 +148,8 @@ class ABLattice(AmplitudeLattice):
         self,
         lattice_data,
         logger=getLogger("qlbm"),
+        *,
+        boundary_oracles: Mapping[str, GeometryOracle] | None = None,
     ):
         super().__init__(lattice_data, logger)
         self.num_gridpoints, self.num_velocities, self.shapes, self.discretization = (
@@ -164,6 +172,45 @@ class ABLattice(AmplitudeLattice):
         )
         self.num_velocity_qubits = int(ceil(log2(self.num_velocities_per_point)))
         self.num_base_qubits = self.num_grid_qubits + self.num_velocity_qubits
+
+        self.boundary_oracles = MappingProxyType(dict(boundary_oracles or {}))
+        if self.boundary_oracles:
+            if (
+                self.discretization != LatticeDiscretization.D2Q9
+                or self.get_encoding() != ABEncodingType.AB
+            ):
+                raise LatticeException(
+                    "Learned boundaries require binary-encoded D2Q9."
+                )
+            if len(self.boundary_oracles) != 1 or not set(self.boundary_oracles) <= {
+                "bounceback",
+                "specular",
+            }:
+                raise LatticeException(
+                    "Supply exactly one bounceback or specular oracle."
+                )
+            if any(self.shapes.values()):
+                raise LatticeException(
+                    "Analytic shapes and learned boundary oracles cannot be combined."
+                )
+            for oracle in self.boundary_oracles.values():
+                if not isinstance(oracle, GeometryOracle):
+                    raise LatticeException(
+                        "Boundary predicates must implement GeometryOracle."
+                    )
+                if tuple(oracle.grid_bits) != tuple(
+                    gp.bit_length() for gp in self.num_gridpoints
+                ):
+                    raise LatticeException(
+                        "Oracle grid widths do not match the lattice."
+                    )
+                if (
+                    not isinstance(oracle.num_work_qubits, int)
+                    or oracle.num_work_qubits < 0
+                ):
+                    raise LatticeException(
+                        "Oracle workspace must be a nonnegative integer."
+                    )
 
         self.num_obstacle_qubits = self.__num_obstacle_qubits()
         self.num_copy_qubits = self.__num_copy_qubits()
@@ -226,9 +273,28 @@ class ABLattice(AmplitudeLattice):
                 "Invalid register tuple returned by get_registers()."
             )
 
-        self.registers = tuple(flatten(temp_registers))
-
+        self.num_oracle_qubits = max(
+            (oracle.num_work_qubits for oracle in self.boundary_oracles.values()),
+            default=0,
+        )
+        self.oracle_register = (
+            [QuantumRegister(self.num_oracle_qubits, "a_oracle")]
+            if self.num_oracle_qubits
+            else []
+        )
+        self.registers = tuple(flatten(temp_registers)) + tuple(self.oracle_register)
         self.circuit = QuantumCircuit(*self.registers)
+        if self.boundary_oracles:
+            self.num_ancilla_qubits += self.num_oracle_qubits
+            self.num_total_qubits = self.circuit.num_qubits
+
+    def ancillae_oracle_index(self) -> List[int]:
+        """Indices of lattice owned clean workspace for geometry predicates."""
+        return [
+            self.circuit.find_bit(q).index
+            for register in self.oracle_register
+            for q in register
+        ]
 
     def set_num_marker_qubits(self, num_marker_qubits: int):
         """
@@ -248,6 +314,10 @@ class ABLattice(AmplitudeLattice):
         num_marker_qubits : int
             The number of marker qubits that lattice circuits use.
         """
+        if self.boundary_oracles:
+            raise LatticeException(
+                "Construct a new lattice to change a learned boundary layout."
+            )
         if num_marker_qubits < 0:
             raise LatticeException("Cannot set a negative number of markers.")
         self.num_marker_qubits = num_marker_qubits
@@ -308,6 +378,10 @@ class ABLattice(AmplitudeLattice):
             list entry defines one marker state and contains that configuration's
             shape dictionaries.
         """
+        if self.boundary_oracles:
+            raise LatticeException(
+                "Learned boundaries cannot be combined with analytic or multiple geometries."
+            )
         self.geometries = [self.parse_geometry_dict(g) for g in geometries]
         if len(self.geometries) == 1:
             # Remove this in the future...
@@ -457,6 +531,8 @@ class ABLattice(AmplitudeLattice):
         )
 
     def __num_obstacle_qubits(self) -> int:
+        if self.boundary_oracles:
+            return self.num_dims + 2 if "specular" in self.boundary_oracles else 1
         return max(
             [
                 (
@@ -636,6 +712,10 @@ class ABLattice(AmplitudeLattice):
         at the end of the simulation. More detail on amplitude accumulation can be found
         in :cite:t:`qsearch`.
         """
+        if self.boundary_oracles:
+            raise LatticeException(
+                "Accumulation registers are not supported with learned boundaries."
+            )
         self.num_accumulation_qubits = 1
 
         self.__update_registers()
@@ -667,6 +747,8 @@ class ABLattice(AmplitudeLattice):
 
     @override
     def get_base_circuit(self):
+        if self.boundary_oracles:
+            return self.circuit.copy_empty_like()
         return QuantumCircuit(
             *flatten(
                 [
