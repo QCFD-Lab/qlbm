@@ -41,6 +41,7 @@ The :ref:`tools` module contains miscellaneous utilities.
    lattice
    comps_base
    comps_cqlbm
+   boundary_treatment
    comps_lga
    comps_other
    infra

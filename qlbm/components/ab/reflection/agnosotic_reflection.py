@@ -13,6 +13,7 @@ from qlbm.components.ab.reflection.common import (
     ABBounceBackReflectionPermutation,
     ABSpecularReflectionPermutation,
 )
+from qlbm.components.ab.reflection.learned_oracle import ABLearnedGeometryOracle
 from qlbm.components.ab.streaming import ABStreamingOperator
 from qlbm.components.base import LBMOperator, LBMPrimitive
 from qlbm.components.common.adders import ParameterizedDraperAdder, PhaseShift
@@ -74,6 +75,11 @@ class ABZoneAgnosticReflectionOperator(LBMOperator):
     ) -> None:
         super().__init__(lattice, logger)
 
+        if self.lattice.boundary_oracles and shapes is not None:
+            raise CircuitException(
+                "Cannot override shapes on a learned boundary lattice."
+            )
+
         if shapes is None:
             if self.lattice.has_multiple_geometries():
                 self.markered_shapes = self.lattice.geometries
@@ -124,17 +130,12 @@ class ABZoneAgnosticReflectionOperator(LBMOperator):
     def __create_circuit_single_geometry_bounceback(self) -> QuantumCircuit:
         circuit = self.lattice.circuit.copy()
 
-        if ("bounceback" not in self.shapes) or (not self.shapes["bounceback"]):
+        if not self.lattice.boundary_oracles.get("bounceback") and not self.shapes.get(
+            "bounceback"
+        ):
             return circuit
 
-        oracle = self.lattice.circuit.copy()
-        for shape in self.shapes["bounceback"]:
-            oracle.compose(
-                ABZoneAgnosticReflectionOracle(
-                    self.lattice, shape, logger=self.logger  # type: ignore
-                ).circuit,
-                inplace=True,
-            )
+        oracle = self.__build_oracle("bounceback")
         circuit.compose(oracle, inplace=True)
         circuit.compose(self.permute_and_stream_bounceback(), inplace=True)
         circuit.compose(
@@ -152,7 +153,9 @@ class ABZoneAgnosticReflectionOperator(LBMOperator):
     def __create_circuit_single_geometry_sr(self) -> QuantumCircuit:
         circuit = self.lattice.circuit.copy()
 
-        if "specular" not in self.shapes or (len(self.shapes["specular"]) == 0):
+        if not self.lattice.boundary_oracles.get("specular") and not self.shapes.get(
+            "specular"
+        ):
             return circuit
 
         oracle = self.__build_oracle("specular")
@@ -164,7 +167,7 @@ class ABZoneAgnosticReflectionOperator(LBMOperator):
             ABZoneAgnosticSRCheck(
                 self.lattice,
                 self.lattice.discretization,
-                self.shapes["specular"],
+                self.shapes.get("specular", []),
                 check_negative_direction=True,
                 logger=self.logger,
             ).circuit,
@@ -186,7 +189,7 @@ class ABZoneAgnosticReflectionOperator(LBMOperator):
             ABZoneAgnosticSRCheck(
                 self.lattice,
                 self.lattice.discretization,
-                self.shapes["specular"],
+                self.shapes.get("specular", []),
                 check_negative_direction=False,
                 logger=self.logger,
             ).circuit,
@@ -203,12 +206,20 @@ class ABZoneAgnosticReflectionOperator(LBMOperator):
         return circuit
 
     def __build_oracle(self, boundary_condition) -> QuantumCircuit:
-        """Build the composite oracle for all shapes, targeting a_o (index 0)."""
+        """Build analytic or learned membership, targeting the object flag."""
+        if boundary_condition in self.lattice.boundary_oracles:
+            return ABLearnedGeometryOracle(
+                self.lattice,
+                self.lattice.boundary_oracles[boundary_condition],
+                logger=self.logger,
+            ).circuit
         oracle = self.lattice.circuit.copy()
         for shape in self.shapes[boundary_condition]:
             oracle.compose(
                 ABZoneAgnosticReflectionOracle(
-                    self.lattice, shape, logger=self.logger  # type: ignore
+                    self.lattice,
+                    shape,
+                    logger=self.logger,  # type: ignore
                 ).circuit,
                 inplace=True,
             )
@@ -817,9 +828,17 @@ class ABZoneAgnosticReflectionOracle(LBMPrimitive):
                 comparator_size, ym.comparator_mode
             ).circuit
 
+            comparator_qubits = comparator_x_reg + comparator_y_reg + obstacle_qubits
+            # SR queries must leave their target unchanged when a_o is zero.
+            # Compute/uncompute x**2 unconditionally, control only the comparison.
+            if self.additional_control_qubits:
+                comparator_circuit = comparator_circuit.control(
+                    len(self.additional_control_qubits)
+                )
+                comparator_qubits = self.additional_control_qubits + comparator_qubits
             circuit.compose(
                 comparator_circuit,
-                qubits=comparator_x_reg + comparator_y_reg + obstacle_qubits,
+                qubits=comparator_qubits,
                 inplace=True,
             )
 
@@ -829,9 +848,17 @@ class ABZoneAgnosticReflectionOracle(LBMPrimitive):
         else:
             comparator_circuit = TwoRegisterComparator(n_y, ym.comparator_mode).circuit
 
+            comparator_qubits = grid_y_qubits + result_qubits + obstacle_qubits
+            # SR queries must leave their target unchanged when a_o is zero.
+            # Compute/uncompute x**2 unconditionally, control only the comparison.
+            if self.additional_control_qubits:
+                comparator_circuit = comparator_circuit.control(
+                    len(self.additional_control_qubits)
+                )
+                comparator_qubits = self.additional_control_qubits + comparator_qubits
             circuit.compose(
                 comparator_circuit,
-                qubits=grid_y_qubits + result_qubits + obstacle_qubits,
+                qubits=comparator_qubits,
                 inplace=True,
             )
 
@@ -953,6 +980,16 @@ class ABZoneAgnosticSRCheck(LBMPrimitive):
         QuantumCircuit
             Oracle circuit that flips ``a_{dim+1}`` when position is inside obstacle.
         """
+        if "specular" in self.lattice.boundary_oracles:
+            return ABLearnedGeometryOracle(
+                self.lattice,
+                self.lattice.boundary_oracles["specular"],
+                target_obstacle_index=dim + 1,
+                additional_control_qubits=tuple(
+                    self.lattice.ancillae_obstacle_index(0)
+                ),
+                logger=self.logger,
+            ).circuit
         oracle = self.lattice.circuit.copy()
         for shape in self.shapes:
             oracle.compose(

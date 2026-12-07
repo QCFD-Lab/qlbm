@@ -131,6 +131,7 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+.venv-qlbm
 
 # Spyder project settings
 .spyderproject
@@ -171,3 +172,25 @@ test/artifacts
 qlbm-output
 
 *.gif
+
+# output files
+demos/datadriven/outputs/
+demos/simulation/qlbm-output/
+outputs/
+test/
+/demos/datadriven/paper/
+/demos/datadriven/boundary_methods_rectangle.ipynb
+/demos/datadriven/boundary_methods.ipynb
+/demos/simulation/ab_simulation_datadriven_boundaries.py
+/demos/datadriven
+
+!/test/
+/test/*
+!/test/unit/
+/test/unit/*
+# !/test/unit/datadriven/
+/test/unit/datadriven/*
+# !/test/unit/datadriven/test_boundary_comparison.py
+
+# Finder metadata
+.DS_Store

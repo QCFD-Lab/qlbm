@@ -145,6 +145,8 @@ class CircuitCompiler:
         compile_object: QiskitQC | QuantumComponent,
         backend: AerBackend | None,
         optimization_level: int = 0,
+        *,
+        qubits_initially_zero: bool = False,
     ) -> QulacsQC | QiskitQC:
         """
         Compiles the provided object to the appropriate backend.
@@ -157,6 +159,9 @@ class CircuitCompiler:
             The backend to compile to.
         optimization_level : int, optional
             The compiler optimization level, by default 0.
+        qubits_initially_zero : bool, optional
+            Qiskit only input state assumption, False for reusable components.
+            Set True only when all input qubits actually start in the zero state.
 
         Returns
         -------
@@ -188,6 +193,8 @@ class CircuitCompiler:
                 f"{str(self)}: Compiling {str(compile_object)} circuit with properties {get_circuit_properties(qiskit_circuit)} on {str(backend)} with opt={optimization_level}"
             )
 
+        # Components are reused on populated input registers. Do not allow Qiskit
+        # to borrow those wires as clean ancillas unless explicitly requested.
         compiler_start_time = perf_counter_ns()
 
         if self.compiler_target == "QULACS":
@@ -211,7 +218,7 @@ class CircuitCompiler:
         if self.compiler_type == "QISKIT":
             # Compile the circuit by transpiling in qiskit
             compiled_circuit = self.__compile_qiskit(
-                qiskit_circuit, backend, optimization_level
+                qiskit_circuit, backend, optimization_level, qubits_initially_zero
             )
 
             if self.compiler_target == "QULACS":
@@ -273,11 +280,16 @@ class CircuitCompiler:
         )
 
     def __compile_qiskit(
-        self, qiskit_circuit: QiskitQC, backend: AerBackend, optimization_level: int
+        self,
+        qiskit_circuit: QiskitQC,
+        backend: AerBackend,
+        optimization_level: int,
+        qubits_initially_zero: bool,
     ) -> QiskitQC:
         # Transpile the Qiskit circuit to the target backend
         return transpile(
             qiskit_circuit,
             backend=backend,
             optimization_level=optimization_level,
+            qubits_initially_zero=qubits_initially_zero,
         )

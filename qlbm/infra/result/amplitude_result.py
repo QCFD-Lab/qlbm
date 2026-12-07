@@ -57,6 +57,26 @@ class AmplitudeResult(QBMResult):
         create_vis: bool = True,
         save_array: bool = False,
     ):
+        if getattr(self.lattice, "boundary_oracles", None):
+            # ABGridMeasurement maps x bits first, then y; Qiskit prints MSB first.
+            shape = tuple(n + 1 for n in self.lattice.num_gridpoints)
+            count_history = np.zeros(shape)
+            widths = [n.bit_length() for n in self.lattice.num_gridpoints]
+            for bitstring, count_value in counts.items():
+                value = int(bitstring.replace(" ", ""), 2)
+                coords = []
+                for width in widths:
+                    coords.append(value & (2**width - 1))
+                    value >>= width
+                count_history[tuple(coords)] += count_value
+            self.save_timestep_array(
+                count_history,
+                timestep,
+                create_vis=create_vis,
+                save_counts_array=save_array,
+            )
+            return
+
         dimension_bit_counts = (
             self.lattice.num_gridpoints[0].bit_length(),
             self.lattice.num_gridpoints[0].bit_length()
