@@ -28,7 +28,7 @@ class QiskitRunner(CircuitRunner):
 
     #. The ``initial_conditions`` is either a ``qlbm`` :class:`.QuantumComponent`, a Qiskit ``Statevector`` or a Qiskit``QuantumCircuit``.
     #. The ``execution_backend`` is a Qiskit ``AerBackend``.
-    #. The ``measurement`` circuit contains only ``measure`` (and ``barrier``) instructions when ``statevector_sampling`` is enabled.
+    #. The ``measurement`` circuit contains only ``measure`` (and ``barrier``) instructions, and measures each qubit and into each classical bit at most once, when ``statevector_sampling`` is enabled.
 
     =========================== ======================================================================
     Attribute                   Summary
@@ -104,6 +104,8 @@ class QiskitRunner(CircuitRunner):
         """
         # Restart the generator, so that a seeded runner draws the same numbers again.
         self.rng = self._new_rng()
+        if self.config.statevector_sampling:
+            self._measure_pairs()  # Rejects unsupported measurements up front.
         if self.config.statevector_sampling and self.sampling_backend is not None:
             # Some backends, such as ``StatevectorSimulator``, lack this option.
             noise_model = getattr(self.sampling_backend.options, "noise_model", None)
@@ -329,7 +331,8 @@ class QiskitRunner(CircuitRunner):
         ------
         ExecutionException
             If the measurement circuit contains gates: sampling the saved
-            statevector only reproduces a measure-only circuit.
+            statevector only reproduces a measure-only circuit. Also if it
+            uses a qubit or a classical bit more than once.
         """
         measurement: QiskitQC = self.config.measurement  # type: ignore[assignment]
         pairs = []
@@ -346,6 +349,12 @@ class QiskitRunner(CircuitRunner):
                 raise ExecutionException(
                     f"Statevector sampling needs a measure-only measurement circuit, found '{name}'. Move gates into postprocessing or disable statevector_sampling."
                 )
+        qubits = {qubit for qubit, _ in pairs}
+        clbits = {clbit for _, clbit in pairs}
+        if len(qubits) < len(pairs) or len(clbits) < len(pairs):
+            raise ExecutionException(
+                "Statevector sampling needs a measurement circuit that uses each qubit and classical bit at most once. Disable statevector_sampling otherwise."
+            )
         return pairs
 
     def _postprocess(self, statevector: Statevector) -> Statevector:
@@ -388,7 +397,8 @@ class QiskitRunner(CircuitRunner):
         -------
         Dict[str, float]
             Counts in Qiskit's format: bitstrings over the classical register,
-            classical bit 0 rightmost.
+            classical bit 0 rightmost. Unlike Qiskit, there is no space between
+            the bits of different classical registers.
         """
         postprocessed = self._postprocess(statevector)
         num_qubits = postprocessed.num_qubits
@@ -423,7 +433,6 @@ class QiskitRunner(CircuitRunner):
             num_shots, probabilities / probabilities.sum()
         )
         return {
-            format(key, f"0{num_clbits}b"): float(count)
-            for key, count in enumerate(draws)
-            if count
+            format(key, f"0{num_clbits}b"): float(draws[key])
+            for key in np.flatnonzero(draws)
         }

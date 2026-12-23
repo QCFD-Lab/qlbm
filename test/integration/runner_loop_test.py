@@ -124,7 +124,9 @@ def test_snapshot_loop_reproduces_the_statevector_evolution(monkeypatch, tmp_pat
         np.testing.assert_allclose(saved, expected, atol=1e-12, err_msg=f"step {step}")
 
 
-def test_measurement_circuit_with_gates_is_rejected_under_statevector_sampling():
+def test_measurement_circuit_with_gates_is_rejected_under_statevector_sampling(
+    monkeypatch,
+):
     """Sampling the saved statevector reproduces only a measure-only measurement circuit."""
     config, lattice = ms_config()
     measurement = QuantumCircuit(*(config.measurement.qregs + config.measurement.cregs))
@@ -133,8 +135,32 @@ def test_measurement_circuit_with_gates_is_rejected_under_statevector_sampling()
     config.measurement = measurement
     runner = QiskitRunner(config, lattice, seed=3)
 
-    with pytest.raises(ExecutionException):
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("The measurement must be rejected before anything is simulated.")
+
+    monkeypatch.setattr(config.execution_backend, "run", unexpected_run)
+    with pytest.raises(ExecutionException, match="measure-only"):
         runner.run(0, 16, f"{OUTPUT_DIR}/gated-measurement", statevector_snapshots=True)
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [(0, 0), (0, 1)],  # One qubit into two bits.
+        [(0, 0), (0, 0)],  # The same measurement twice.
+        [(0, 0), (1, 0)],  # Two qubits into one bit: can give wrong counts silently.
+    ],
+)
+def test_repeated_measurement_is_rejected_under_statevector_sampling(pairs):
+    """Sampling the saved statevector needs every qubit and classical bit at most once."""
+    config, lattice = ms_config()
+    measurement = QuantumCircuit(*(config.measurement.qregs + config.measurement.cregs))
+    for qubit, clbit in pairs:
+        measurement.measure(qubit, clbit)
+    config.measurement = measurement
+
+    with pytest.raises(ExecutionException, match="at most once"):
+        QiskitRunner(config, lattice).run(0, 16, f"{OUTPUT_DIR}/repeated-measurement")
 
 
 def test_sampling_backend_is_optional_with_statevector_sampling():
@@ -339,6 +365,23 @@ def test_recompile_each_step_keeps_populated_qubits_intact(monkeypatch):
     )
     fidelity = abs(np.vdot(np.asarray(expected), np.asarray(states[1]))) ** 2
     assert fidelity == pytest.approx(1, abs=1e-6)
+
+
+def test_time_loop_without_snapshots_supports_statevector_sampling(monkeypatch):
+    """Re-simulating from the initial conditions samples the same states as the snapshot loop."""
+    config, lattice = small_ms_config()
+    reference = reference_trajectory(config, NUM_STEPS)
+    runner = QiskitRunner(config, lattice, seed=1)
+    states = []
+    sample = runner._sample
+
+    def recording_sample(statevector, num_shots):
+        states.append(np.asarray(statevector))
+        return sample(statevector, num_shots)
+
+    monkeypatch.setattr(runner, "_sample", recording_sample)
+    runner.run(NUM_STEPS, 256, f"{OUTPUT_DIR}/no-snapshots")
+    np.testing.assert_allclose(states, reference, atol=1e-12)
 
 
 def sampled_counts(runner, monkeypatch):
