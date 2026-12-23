@@ -4,7 +4,11 @@ import numpy as np
 import pytest
 from qiskit import QuantumCircuit, transpile
 from qiskit.quantum_info import Statevector
-from qiskit_aer import AerSimulator
+from qiskit_aer import AerSimulator, StatevectorSimulator
+from qiskit_aer.noise import (  # type: ignore[import-untyped]
+    NoiseModel,
+    ReadoutError,
+)
 
 from qlbm.components.common import EmptyPrimitive
 from qlbm.components.ms import MSQLBM, GridMeasurement, MSInitialConditions
@@ -335,3 +339,72 @@ def test_recompile_each_step_keeps_populated_qubits_intact(monkeypatch):
     )
     fidelity = abs(np.vdot(np.asarray(expected), np.asarray(states[1]))) ** 2
     assert fidelity == pytest.approx(1, abs=1e-6)
+
+
+def sampled_counts(runner, monkeypatch):
+    """Run ``runner`` for two steps and return the counts it sampled at every step."""
+    counts = []
+    sample = type(runner)._sample
+
+    def recording_sample(statevector, num_shots):
+        counts.append(sample(runner, statevector, num_shots))
+        return counts[-1]
+
+    monkeypatch.setattr(runner, "_sample", recording_sample)
+    runner.run(NUM_STEPS, 4096, f"{OUTPUT_DIR}/seeded", statevector_snapshots=True)
+    return counts
+
+
+@pytest.mark.parametrize("seed", [0, 42])
+def test_backend_seed_makes_sampling_repeatable(seed, monkeypatch):
+    """A seeded backend gives the same counts when a runner is reused and when it is rebuilt."""
+    runner = QiskitRunner(*small_ms_config(seed_simulator=seed))
+    first = sampled_counts(runner, monkeypatch)
+    assert sampled_counts(runner, monkeypatch) == first
+    rebuilt = QiskitRunner(*small_ms_config(seed_simulator=seed))
+    assert sampled_counts(rebuilt, monkeypatch) == first
+
+
+@pytest.mark.parametrize(
+    "seed,sampling,execution,expected",
+    [
+        (0, 1, 2, 0),
+        (None, 0, 2, 0),
+        (None, None, 2, 2),
+        # Aer accepts these seeds, NumPy does not.
+        (None, -1, 2, 2**64 - 1),
+        (None, 42.0, 2, 42),
+    ],
+)
+def test_seed_precedence(seed, sampling, execution, expected):
+    """The runner seed comes first, then the sampling and the execution backend."""
+    config, lattice = small_ms_config(seed_simulator=execution)
+    config.sampling_backend = AerSimulator(seed_simulator=sampling)
+    runner = QiskitRunner(config, lattice, seed=seed)
+    assert runner.rng.random() == np.random.default_rng(expected).random()
+
+
+def readout_flip_model():
+    """A noise model that flips every measured bit."""
+    noise_model = NoiseModel()
+    noise_model.add_all_qubit_readout_error(ReadoutError([[0, 1], [1, 0]]))
+    return noise_model
+
+
+@pytest.mark.parametrize(
+    "sampling_backend,warns",
+    [
+        (AerSimulator(noise_model=readout_flip_model()), True),
+        (AerSimulator(), False),
+        (AerSimulator(noise_model=NoiseModel()), False),
+        (StatevectorSimulator(), False),  # Has no ``noise_model`` option.
+    ],
+    ids=["noisy", "noiseless", "empty-noise-model", "no-noise-option"],
+)
+def test_ignored_sampling_noise_is_reported(sampling_backend, warns, caplog):
+    """Statevector sampling warns when it ignores the noise of the sampling backend."""
+    config, lattice = small_ms_config()
+    config.sampling_backend = sampling_backend
+    with caplog.at_level("WARNING", logger="qlbm"):
+        QiskitRunner(config, lattice).run(0, 16, f"{OUTPUT_DIR}/noise")
+    assert ("noise model" in caplog.text) == warns

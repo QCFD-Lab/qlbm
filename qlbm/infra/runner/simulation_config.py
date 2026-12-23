@@ -72,7 +72,7 @@ class SimulationConfig:
         * - :attr:`execution_backend`
           - The specific ``AerSimulator`` use (if using Qiskit) or ``None`` if using Qulacs.
         * - :attr:`sampling_backend`
-          - The ``AerSimulator`` the Qulacs runner samples on if ``statevector_sampling`` is enabled; the Qiskit runner samples the saved statevector itself and ignores it.
+          - The ``AerSimulator`` the Qulacs runner samples on if ``statevector_sampling`` is enabled; the Qiskit runner samples the saved statevector itself and only takes the default seed from it.
         * - :attr:`statevector_sampling`
           - Whether statevector sampling should be utilized.
 

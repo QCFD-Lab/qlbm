@@ -44,7 +44,10 @@ class QiskitRunner(CircuitRunner):
     can be used as ``execution_backend`` in the config interface.
     With ``statevector_sampling`` enabled, counts are sampled from the saved
     statevector directly (postprocessing applied on the ``execution_backend``
-    if there is any), so the ``sampling_backend`` is no longer used.
+    if there is any). They are seeded by ``seed``, else by the
+    ``seed_simulator`` of the ``sampling_backend``, else by that of the
+    ``execution_backend``. Readout errors of either backend are not applied,
+    and the ``sampling_backend`` is used for nothing but its seed.
     """
 
     def __init__(
@@ -62,7 +65,7 @@ class QiskitRunner(CircuitRunner):
         self.sampling_backend = self.config.sampling_backend
         self.statevector_to_disk = save_statevector_to_disk
         self.seed = seed
-        self.rng = np.random.default_rng(seed)
+        self.rng = self._new_rng()
 
     @override
     def run(
@@ -99,6 +102,16 @@ class QiskitRunner(CircuitRunner):
         QBMResult
             The result of the simulation.
         """
+        # Restart the generator, so that a seeded runner draws the same numbers again.
+        self.rng = self._new_rng()
+        if self.config.statevector_sampling and self.sampling_backend is not None:
+            # Some backends, such as ``StatevectorSimulator``, lack this option.
+            noise_model = getattr(self.sampling_backend.options, "noise_model", None)
+            if noise_model is not None and not noise_model.is_ideal():
+                self.logger.warning(
+                    "The noise model of the sampling_backend is ignored: statevector sampling draws noiseless counts."
+                )
+
         simulation_result = self.new_result(output_directory, output_file_name)
         simulation_result.visualize_geometry()
 
@@ -269,6 +282,23 @@ class QiskitRunner(CircuitRunner):
             )
 
         return simulation_result
+
+    def _new_rng(self) -> np.random.Generator:
+        """
+        The generator that samples counts, seeded by the runner or else by a backend.
+
+        Returns
+        -------
+        np.random.Generator
+            Seeded with ``seed``, else with the ``seed_simulator`` of the
+            ``sampling_backend``, else with that of the ``execution_backend``.
+        """
+        seed = self.seed
+        for backend in (self.sampling_backend, self.execution_backend):
+            if seed is None and backend is not None:
+                seed = backend.options.seed_simulator
+        # Aer also accepts negative and float seeds, NumPy does not.
+        return np.random.default_rng(None if seed is None else int(seed) % 2**64)
 
     def _aer_seed(self, step: int) -> int | None:
         """
