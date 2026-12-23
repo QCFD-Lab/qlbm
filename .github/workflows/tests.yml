@@ -9,10 +9,10 @@ on:
 jobs:
   test:
     if: github.repository_owner == 'QCFD-Lab'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ["3.12", "3.13" ,"3.14"]
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -20,25 +20,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Cache pip packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ${{ env.pythonLocation }}
-          key: pip-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            pip-${{ matrix.python-version }}-
-      - name: Cache apt packages
-        uses: actions/cache@v4
-        id: cache-apt
-        with:
-          path: /var/cache/apt/archives
-          key: apt-${{ runner.os }}-libboost-cmake-${{ hashFiles('.github/workflows/tests.yml') }}
-          restore-keys: |
-            apt-${{ runner.os }}-libboost-cmake-
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install dependencies
-        if: steps.cache-apt.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libboost-all-dev cmake
@@ -47,6 +31,13 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -e .[cpu,dev]
+      - name: Build Qulacs for the Python 3.14 runner
+        if: matrix.python-version == '3.14'
+        env:
+          USE_SIMD: "No"
+        run: |
+          pip install --no-cache-dir --force-reinstall --no-deps --no-binary=qulacs qulacs
+          python -c "import qulacs; print(qulacs.__version__)"
       - name: Display Python version
         run: python -c "import sys; print(sys.version)"
       - name: Run tests
