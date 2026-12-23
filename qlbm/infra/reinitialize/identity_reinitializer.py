@@ -83,9 +83,5 @@ class IdentityReinitializer(Reinitializer):
         return circuit
 
     @override
-    def reuses_statevector(self) -> bool:
-        return True
-
-    @override
     def requires_statevector(self) -> bool:
         return True

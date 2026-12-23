@@ -144,17 +144,6 @@ class QiskitRunner(CircuitRunner):
         simulation_result: QBMResult,
         recompile_each_step: bool = False,  # ! Document
     ) -> QBMResult:
-        # A reinitializer that carries the statevector unchanged needs no
-        # feedback between time steps, so the whole trajectory is one job.
-        if (
-            self.reinitializer.reuses_statevector()
-            and self.config.statevector_sampling
-            and not recompile_each_step
-        ):
-            return self._run_single_job_snapshot_loop(
-                num_steps, num_shots, initial_conditions, simulation_result
-            )
-
         for step in range(num_steps + 1):
             step_start_time = perf_counter_ns()
             circuit = QiskitQC(
@@ -229,58 +218,6 @@ class QiskitRunner(CircuitRunner):
             self.logger.info(
                 f"Simulation of {step} steps took {perf_counter_ns() - step_start_time} (ns)"
             )
-
-        return simulation_result
-
-    def _run_single_job_snapshot_loop(
-        self,
-        num_steps: int,
-        num_shots: int,
-        initial_conditions: QiskitQC,
-        simulation_result: QBMResult,
-        snapshots_per_job: int | None = None,
-    ) -> QBMResult:
-        registers = self.config.measurement.qregs + self.config.measurement.cregs  # type: ignore
-        num_qubits: int = self.config.measurement.num_qubits  # type: ignore[union-attr]
-        if snapshots_per_job is None:
-            # Every snapshot stays in the job result until it returns, so a
-            # job holds at most about a gibibyte of them.
-            snapshots_per_job = max(1, (1 << 30) // (16 << num_qubits))
-
-        state: Statevector | None = None
-        step = 0
-        while step <= num_steps:
-            circuit = QiskitQC(*registers)
-            first_step = step
-            if state is None:
-                circuit.compose(
-                    initial_conditions, inplace=True, qubits=range(circuit.num_qubits)
-                )
-                circuit.save_statevector(label=f"step_{step}")
-                step += 1
-            else:
-                circuit.append(SetStatevector(state), circuit.qubits)
-            while step <= num_steps and step - first_step < snapshots_per_job:
-                circuit.compose(self.config.algorithm, inplace=True)
-                circuit.save_statevector(label=f"step_{step}")
-                step += 1
-
-            self.logger.info(
-                f"Main circuit for steps {first_step}-{step - 1} has properties {get_circuit_properties(circuit)}"
-            )
-            simulation_start_time = perf_counter_ns()
-            data = self.execution_backend.run(circuit).result().data(0)  # type: ignore
-            self.logger.info(
-                f"Simulation of steps {first_step}-{step - 1} took {perf_counter_ns() - simulation_start_time} (ns)"
-            )
-
-            for saved_step in range(first_step, step):
-                state = data[f"step_{saved_step}"]
-                simulation_result.save_timestep_counts(
-                    self._sample(state, num_shots), saved_step
-                )
-                if self.statevector_to_disk:
-                    simulation_result.save_statevector(state, step=saved_step)
 
         return simulation_result
 
