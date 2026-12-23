@@ -91,7 +91,7 @@ class QiskitRunner(CircuitRunner):
             Whether to carry the statevector between time steps instead of
             re-simulating from the initial conditions, by default False.
         recompile_each_step : bool, optional
-            Whether to transpile the assembled circuit anew at every time step
+            Whether to transpile the algorithm anew at every time step
             of the snapshot loop, by default False.
 
         Returns
@@ -170,11 +170,16 @@ class QiskitRunner(CircuitRunner):
             # The first step consists of just initial conditions
             if step > 0:
                 if recompile_each_step:
-                    circuit.compose(self.config.algorithm_copy, inplace=True)
-                    circuit = transpile(
-                        circuit,
-                        backend=self.execution_backend,
-                        optimization_level=0,
+                    # The algorithm acts on populated qubits, so the transpiler
+                    # must not borrow them as clean ancillas.
+                    circuit.compose(
+                        transpile(
+                            self.config.algorithm_copy,
+                            backend=self.execution_backend,
+                            optimization_level=0,
+                            qubits_initially_zero=False,
+                        ),
+                        inplace=True,
                     )
                 else:
                     circuit.compose(self.config.algorithm, inplace=True)

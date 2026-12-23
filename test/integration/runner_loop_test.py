@@ -8,8 +8,14 @@ from qiskit_aer import AerSimulator
 
 from qlbm.components.common import EmptyPrimitive
 from qlbm.components.ms import MSQLBM, GridMeasurement, MSInitialConditions
+from qlbm.components.spacetime import (
+    PointWiseSpaceTimeInitialConditions,
+    SpaceTimeGridVelocityMeasurement,
+    SpaceTimeQLBM,
+)
 from qlbm.infra.compiler import CircuitCompiler
 from qlbm.infra.reinitialize.identity_reinitializer import IdentityReinitializer
+from qlbm.infra.result import SpaceTimeResult
 from qlbm.infra.runner import QiskitRunner
 from qlbm.infra.runner.simulation_config import SimulationConfig
 from qlbm.lattice import MSLattice
@@ -191,7 +197,7 @@ def test_spacetime_reinitialization_is_not_transpiled_for_aer():
     backend = AerSimulator(method="statevector")
     reinitializer = lattice.create_reinitializer(CircuitCompiler("QISKIT", "QISKIT"))
     # Two occupied gridpoints as a counts dictionary: velocities first, then the grid.
-    counts = {"01" + format(3, "04b")[::-1]: 5, "11" + format(5, "04b")[::-1]: 3}
+    counts = {"01010": 5, "11101": 3}
     circuit = reinitializer.reinitialize(None, counts, backend=backend)
 
     assert "mcx" in circuit.count_ops()
@@ -206,3 +212,169 @@ def test_spacetime_reinitialization_is_not_transpiled_for_aer():
         statevector(transpile(circuit, backend=backend, optimization_level=0)),
         atol=1e-12,
     )
+
+
+def small_ms_config(method="statevector", statevector_sampling=True, **backend_options):
+    """A 4x4 obstacle-free MS configuration that uses one backend for everything."""
+    lattice = MSLattice(
+        {
+            "lattice": {"dim": {"x": 4, "y": 4}, "velocities": {"x": 4, "y": 4}},
+            "geometry": [],
+        }
+    )
+    backend = AerSimulator(method=method, **backend_options)
+    config = SimulationConfig(
+        initial_conditions=MSInitialConditions(lattice),
+        algorithm=MSQLBM(lattice),
+        postprocessing=EmptyPrimitive(lattice),
+        measurement=GridMeasurement(lattice),
+        target_platform="QISKIT",
+        compiler_platform="QISKIT",
+        optimization_level=0,
+        statevector_sampling=statevector_sampling,
+        execution_backend=backend,
+        sampling_backend=backend,
+    )
+    config.validate()
+    config.prepare_for_simulation()
+    return config, lattice
+
+
+def spacetime_config(dim, velocities, particles, method, statevector_sampling):
+    """An obstacle-free, one-step SpaceTime configuration."""
+    lattice = SpaceTimeLattice(
+        1, {"lattice": {"dim": dim, "velocities": velocities}, "geometry": []}
+    )
+    backend = AerSimulator(method=method)
+    config = SimulationConfig(
+        initial_conditions=PointWiseSpaceTimeInitialConditions(lattice, particles),
+        algorithm=SpaceTimeQLBM(lattice),
+        postprocessing=EmptyPrimitive(lattice),
+        measurement=SpaceTimeGridVelocityMeasurement(lattice),
+        target_platform="QISKIT",
+        compiler_platform="QISKIT",
+        optimization_level=0,
+        statevector_sampling=statevector_sampling,
+        execution_backend=backend,
+        sampling_backend=backend,
+    )
+    config.validate()
+    config.prepare_for_simulation()
+    return config, lattice
+
+
+# The Aer methods that cannot run ``mcx``, with and without statevector sampling.
+NO_MCX_CASES = [
+    ("matrix_product_state", True),
+    ("matrix_product_state", False),
+    ("density_matrix", False),
+]
+
+
+def d1q2_config(method, statevector_sampling):
+    """A SpaceTime configuration with two occupied gridpoints."""
+    return spacetime_config(
+        {"x": 8},
+        "D1Q2",
+        [((3,), (True, False)), ((5,), (True, True))],
+        method,
+        statevector_sampling,
+    )
+
+
+@pytest.mark.parametrize("method,statevector_sampling", NO_MCX_CASES)
+def test_spacetime_snapshots_run_without_native_mcx(method, statevector_sampling):
+    """Reinitialization transpiles for the Aer methods that cannot run ``mcx``."""
+    config, lattice = d1q2_config(method, statevector_sampling)
+    QiskitRunner(config, lattice).run(
+        2, 256, f"{OUTPUT_DIR}/spacetime-{method}", statevector_snapshots=True
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Follow-up: CircuitCompiler must transpile with qubits_initially_zero=False",
+)
+@pytest.mark.parametrize("method,statevector_sampling", NO_MCX_CASES)
+def test_spacetime_counts_without_native_mcx_match_statevector(
+    method, statevector_sampling, monkeypatch
+):
+    """Every Aer method finds the same occupied states as ``statevector``."""
+    occupied = []
+
+    def record_occupied(result, counts, step):
+        # The first two bits of a D1Q2 key are the velocities.
+        occupied.append({key for key in counts if "1" in key[:2]})
+
+    monkeypatch.setattr(SpaceTimeResult, "save_timestep_counts", record_occupied)
+
+    def run(run_method):
+        occupied.clear()
+        config, lattice = d1q2_config(run_method, statevector_sampling)
+        QiskitRunner(config, lattice, seed=1).run(
+            2,
+            8000,
+            f"{OUTPUT_DIR}/spacetime-counts-{run_method}",
+            statevector_snapshots=True,
+        )
+        return list(occupied)
+
+    assert run(method) == run("statevector")
+
+
+@pytest.mark.parametrize("statevector_sampling", [True, False])
+def test_recompile_each_step_runs_on_matrix_product_state(statevector_sampling):
+    """Recompiling at every step works for a method that does not list ``set_statevector``."""
+    config, lattice = small_ms_config("matrix_product_state", statevector_sampling)
+    reference = reference_trajectory(config, NUM_STEPS)
+    directory = f"{OUTPUT_DIR}/recompile-mps-{int(statevector_sampling)}"
+    QiskitRunner(config, lattice, save_statevector_to_disk=True).run(
+        NUM_STEPS, 256, directory, statevector_snapshots=True, recompile_each_step=True
+    )
+    for saved, expected in zip(
+        saved_trajectory(directory, NUM_STEPS), reference, strict=True
+    ):
+        assert abs(np.vdot(expected, saved)) ** 2 == pytest.approx(1, abs=1e-6)
+
+
+def test_recompile_each_step_keeps_populated_qubits_intact(monkeypatch):
+    """The recompiled algorithm must not borrow qubits that hold data as clean ancillas."""
+    # Two particles that collide at (1, 1) in the first step.
+    config, lattice = spacetime_config(
+        {"x": 4, "y": 4},
+        "D2Q4",
+        [((0, 1), (True, False, False, False)), ((2, 1), (False, False, True, False))],
+        "statevector",
+        True,
+    )
+    reference = QuantumCircuit(config.algorithm.num_qubits)
+    reference.compose(config.initial_conditions, inplace=True)
+    reference.compose(config.algorithm_copy, inplace=True)
+    reference = transpile(
+        reference,
+        backend=config.execution_backend,
+        optimization_level=0,
+        qubits_initially_zero=False,
+    )
+    reference.save_statevector(label="state")
+    expected = config.execution_backend.run(reference).result().data(0)["state"]
+
+    runner = QiskitRunner(config, lattice, seed=1)
+    states = []
+    sample = runner._sample
+
+    def recording_sample(statevector, num_shots):
+        states.append(statevector)
+        return sample(statevector, num_shots)
+
+    monkeypatch.setattr(runner, "_sample", recording_sample)
+    runner.run(
+        1,
+        4096,
+        f"{OUTPUT_DIR}/recompile-d2q4",
+        statevector_snapshots=True,
+        recompile_each_step=True,
+    )
+    fidelity = abs(np.vdot(np.asarray(expected), np.asarray(states[1]))) ** 2
+    assert fidelity == pytest.approx(1, abs=1e-6)

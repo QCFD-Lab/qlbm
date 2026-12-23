@@ -91,14 +91,16 @@ class SpaceTimeReinitializer(Reinitializer):
             self.counts_to_velocity_pairs(counts),
             self.lattice.filter_inside_blocks,
         )
-        # Aer executes the X, H and MCX gates of this circuit natively, so the
-        # unoptimised Qiskit compile is an identity on it.
+        circuit = initial_conditions.circuit
+        # Only some Aer methods (e.g. statevector) run MCX natively. For those,
+        # the unoptimised Qiskit compile is an identity on this circuit.
         if (
             isinstance(backend, AerBackend)
             and optimization_level == 0
             and self.compiler.compiler_type == "QISKIT"
+            and set(circuit.count_ops()) <= set(backend.operation_names)
         ):
-            return initial_conditions.circuit
+            return circuit
         return self.compiler.compile(
             initial_conditions,
             backend=backend,
