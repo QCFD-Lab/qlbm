@@ -86,12 +86,23 @@ class SpaceTimeReinitializer(Reinitializer):
         QiskitQC | QulacsQC
             The suitably compiles initial conditions circuit.
         """
+        initial_conditions = PointWiseSpaceTimeInitialConditions(
+            self.lattice,
+            self.counts_to_velocity_pairs(counts),
+            self.lattice.filter_inside_blocks,
+        )
+        circuit = initial_conditions.circuit
+        # Only some Aer methods (e.g. statevector) run MCX natively. For those,
+        # the unoptimised Qiskit compile is an identity on this circuit.
+        if (
+            isinstance(backend, AerBackend)
+            and optimization_level == 0
+            and self.compiler.compiler_type == "QISKIT"
+            and set(circuit.count_ops()) <= set(backend.operation_names)
+        ):
+            return circuit
         return self.compiler.compile(
-            PointWiseSpaceTimeInitialConditions(
-                self.lattice,
-                self.counts_to_velocity_pairs(counts),
-                self.lattice.filter_inside_blocks,
-            ),
+            initial_conditions,
             backend=backend,
             optimization_level=optimization_level,
         )

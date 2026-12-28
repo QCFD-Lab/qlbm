@@ -86,7 +86,7 @@ class SpaceTimePointWiseMassMeasurement(SpaceTimeOperator):
     """
     A primitive that performs mass measurement.
 
-    WIP.
+    WIP. The runners do not currently support this measurement.
     """
 
     def __init__(
